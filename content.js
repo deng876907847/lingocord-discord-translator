@@ -5,6 +5,7 @@
     settings: null,
     seen: new WeakMap(),
     pending: new Map(),
+    flushing: false,
     timer: 0,
     booted: false
   };
@@ -15,6 +16,16 @@
     '[data-list-item-id^="chat-messages"] [class*="markup"]'
   ].join(",");
 
+  const POST_TITLE_SELECTORS = [
+    'a[href*="/threads/"] [class*="postTitle"]',
+    'a[href*="/threads/"] [class*="title"]',
+    '[class*="postTitleText"]',
+    '[data-list-item-id^="forum-channel-list"] h3',
+    '[class*="forumPost"] h3',
+    'a[href*="/threads/"] h3',
+    '[role="listitem"] a[href*="/threads/"] [role="heading"]'
+  ].join(",");
+
   const NAV_SELECTORS = [
     '[data-list-item-id^="channels___"]',
     '[data-list-item-id^="guildsnav___"]',
@@ -22,9 +33,17 @@
     '[role="treeitem"][aria-label]'
   ].join(",");
 
+  const REPLY_PREVIEW_SELECTORS = [
+    '[class*="repliedMessage"]',
+    '[class*="replyReference"]',
+    '[class*="referencedMessage"]',
+    '[class*="messageReference"]'
+  ].join(",");
+
   init();
 
   async function init() {
+    document.querySelectorAll(".lingocord-translation").forEach((node) => node.remove());
     state.settings = await send({ type: "GET_SETTINGS" });
     applySettings();
     const observer = new MutationObserver(scheduleScan);
@@ -46,83 +65,207 @@
   function scan() {
     if (!state.settings?.enabled) return;
     document.querySelectorAll(MESSAGE_SELECTORS).forEach(queueMessage);
+    document.querySelectorAll(REPLY_PREVIEW_SELECTORS).forEach(queueReplyPreview);
+    document.querySelectorAll(POST_TITLE_SELECTORS).forEach(queuePostTitle);
     if (state.settings.translateNav) document.querySelectorAll(NAV_SELECTORS).forEach(queueNav);
     flushQueue();
   }
 
   function queueMessage(element) {
     if (!(element instanceof HTMLElement) || element.closest(".lingocord-translation")) return;
+    if (isPostTitle(element)) return;
+    if (isReplyPreview(element)) {
+      removeTranslationFor(element);
+      return;
+    }
+    if (state.settings.forumTitleOnly && isForumCardContent(element)) {
+      removeTranslationFor(element);
+      return;
+    }
     const text = getOriginalText(element);
     if (!text || text.length < 2 || isLikelyCode(text)) return;
     let record = state.seen.get(element);
     if (!record || record.text !== text || record.target !== state.settings.targetLanguage || record.engine !== state.settings.engine) {
       record = { text, target: state.settings.targetLanguage, engine: state.settings.engine, translation: null };
       state.seen.set(element, record);
+      const id = element.dataset.lingocordId || assignId(element);
       const translation = getOrCreateTranslation(element, false);
       translation.dataset.text = text;
       translation.classList.add("is-loading");
       translation.innerHTML = '<span class="lingocord-label">译文</span>翻译中…';
       const signature = makeSignature(text);
-      state.pending.set(`${element.dataset.lingocordId || assignId(element)}:message`, { id: element.dataset.lingocordId, text, element, kind: "message", signature });
+      state.pending.set(`${id}:message`, { id, text, element, kind: "message", signature });
+    }
+  }
+
+  function queueReplyPreview(container) {
+    if (!(container instanceof HTMLElement)) return;
+    const textElement = container.querySelector(MESSAGE_SELECTORS) || container;
+    const text = getOriginalText(textElement);
+    if (!text || text.length < 2 || text.length > 500 || isLikelyCode(text)) return;
+    let record = state.seen.get(container);
+    if (!record || record.replyText !== text || record.target !== state.settings.targetLanguage || record.engine !== state.settings.engine) {
+      record = { replyText: text, target: state.settings.targetLanguage, engine: state.settings.engine };
+      state.seen.set(container, record);
+      const id = container.dataset.lingocordId || assignId(container);
+      const translation = getOrCreateReplyTranslation(container);
+      translation.classList.add("is-loading");
+      translation.textContent = "引用译文：翻译中…";
+      const signature = makeSignature(text);
+      state.pending.set(`${id}:reply`, { id, text, element: container, kind: "reply", signature });
     }
   }
 
   function queueNav(element) {
     if (!(element instanceof HTMLElement) || element.closest(".lingocord-nav-translation")) return;
-    const text = (element.getAttribute("aria-label") || visibleLabel(element)).trim();
+    const text = getNavText(element);
     if (!text || text.length < 2 || text.length > 80 || isLikelyCode(text) || /^(#|@|\d)/.test(text)) return;
     let record = state.seen.get(element);
     if (!record || record.navText !== text || record.target !== state.settings.targetLanguage || record.engine !== state.settings.engine) {
       record = { navText: text, target: state.settings.targetLanguage, engine: state.settings.engine };
       state.seen.set(element, record);
+      const id = element.dataset.lingocordId || assignId(element);
       const translation = getOrCreateTranslation(element, true);
       translation.textContent = "翻译中…";
       translation.classList.add("is-loading");
       const signature = makeSignature(text);
-      state.pending.set(`${element.dataset.lingocordId || assignId(element)}:nav`, { id: element.dataset.lingocordId, text, element, kind: "nav", signature });
+      state.pending.set(`${id}:nav`, { id, text, element, kind: "nav", signature });
     }
   }
 
+  function queuePostTitle(element) {
+    if (!(element instanceof HTMLElement) || element.closest(".lingocord-translation")) return;
+    if (element.querySelector(POST_TITLE_SELECTORS)) return;
+    const text = getOriginalText(element);
+    if (!text || text.length < 2 || text.length > 240 || isLikelyCode(text)) return;
+    let record = state.seen.get(element);
+    if (!record || record.text !== text || record.target !== state.settings.targetLanguage || record.engine !== state.settings.engine) {
+      record = { text, target: state.settings.targetLanguage, engine: state.settings.engine };
+      state.seen.set(element, record);
+      const id = element.dataset.lingocordId || assignId(element);
+      const translation = getOrCreateTranslation(element, false);
+      translation.dataset.kind = "post-title";
+      translation.dataset.text = text;
+      translation.classList.add("is-loading");
+      translation.innerHTML = '<span class="lingocord-label">标题译文</span>翻译中…';
+      const signature = makeSignature(text);
+      state.pending.set(`${id}:post-title`, { id, text, element, kind: "post-title", signature });
+    }
+  }
+
+  function isForumCardContent(element) {
+    return Boolean(element.closest('a[href*="/threads/"], [data-list-item-id*="forum"], [class*="forumPost"], [class*="postContainer"]'));
+  }
+
+  function isReplyPreview(element) {
+    return Boolean(element.closest('[class*="repliedMessage"], [class*="replyReference"], [class*="referencedMessage"], [class*="messageReference"]'));
+  }
+
+  function isPostTitle(element) {
+    return element.matches(POST_TITLE_SELECTORS) || Boolean(element.closest(POST_TITLE_SELECTORS));
+  }
+
+  function removeTranslationFor(element) {
+    const ownerId = element.dataset.lingocordId;
+    if (!ownerId) return;
+    element.parentElement?.querySelector(`:scope > .lingocord-translation[data-lingocord-owner="${ownerId}"]`)?.remove();
+    state.seen.delete(element);
+  }
+
   function flushQueue() {
-    if (!state.pending.size) return;
-    const items = [...state.pending.values()];
-    state.pending.clear();
+    if (state.flushing || !state.pending.size) return;
+    state.flushing = true;
+    const entries = [...state.pending.entries()].slice(0, 4);
+    entries.forEach(([key]) => state.pending.delete(key));
+    const items = entries.map(([, item]) => item);
     const payloadItems = items.map(({ id, text }) => ({ id, text }));
     send({ type: "TRANSLATE_BATCH", items: payloadItems, settings: state.settings }).then(({ results = {} } = {}) => {
       items.forEach((item) => {
         const result = String(results[item.id] || "").trim();
-        if (!item.element.isConnected || item.signature !== makeSignature(item.text) || getOriginalText(item.element) !== item.text) return;
-        const target = getOrCreateTranslation(item.element, item.kind === "nav");
+        const currentText = item.kind === "nav"
+          ? getNavText(item.element)
+          : item.kind === "reply"
+            ? getReplyText(item.element)
+            : getOriginalText(item.element);
+        if (item.kind === "message" && state.settings.forumTitleOnly && isForumCardContent(item.element)) {
+          removeTranslationFor(item.element);
+          return;
+        }
+        if (!item.element.isConnected || item.signature !== makeSignature(item.text) || currentText !== item.text) return;
+        const target = item.kind === "reply"
+          ? getOrCreateReplyTranslation(item.element)
+          : getOrCreateTranslation(item.element, item.kind === "nav");
         if (!result) {
           target.classList.remove("is-loading");
           target.classList.add("is-error");
-          target.textContent = item.kind === "nav" ? "翻译失败" : "翻译失败 · 请检查引擎设置";
+          target.textContent = item.kind === "nav" ? "翻译失败" : item.kind === "reply" ? "引用译文：翻译失败" : "翻译失败 · 请检查引擎设置";
           return;
         }
         target.classList.remove("is-loading", "is-error");
         if (item.kind === "nav") target.textContent = result;
-        else target.innerHTML = `<span class="lingocord-label">译文 · ${escapeHtml(engineLabel(state.settings.engine))}</span>${escapeHtml(result)}`;
+        else if (item.kind === "reply") target.textContent = `引用译文：${result}`;
+        else {
+          const label = item.kind === "post-title" ? "标题译文" : "译文";
+          target.innerHTML = `<span class="lingocord-label">${label} · ${escapeHtml(engineLabel(state.settings.engine))}</span>${escapeHtml(result)}`;
+        }
       });
     }).catch(() => {
-      items.forEach((item) => getOrCreateTranslation(item.element, item.kind === "nav")?.classList.add("is-error"));
+      items.forEach((item) => {
+        if (!item.element.isConnected) return;
+        const target = item.kind === "reply" ? getOrCreateReplyTranslation(item.element) : getOrCreateTranslation(item.element, item.kind === "nav");
+        target?.classList.remove("is-loading");
+        target?.classList.add("is-error");
+        if (item.kind === "reply") target.textContent = "引用译文：请求超时";
+        else if (item.kind === "nav") target.textContent = "翻译失败";
+        else target.textContent = "翻译请求超时，请稍后重试";
+      });
+    }).finally(() => {
+      state.flushing = false;
+      if (state.pending.size) setTimeout(flushQueue, 200);
     });
   }
 
   function getOriginalText(element) {
     const clone = element.cloneNode(true);
-    clone.querySelectorAll(".lingocord-translation, [aria-hidden='true'], img, video, button").forEach((node) => node.remove());
+    clone.querySelectorAll(".lingocord-translation, .lingocord-nav-translation, .lingocord-reply-translation, [aria-hidden='true'], img, video, button").forEach((node) => node.remove());
     return (clone.textContent || "").replace(/\s+/g, " ").trim();
   }
 
-  function getOrCreateTranslation(element, nav) {
-    const selector = nav ? ".lingocord-nav-translation" : ".lingocord-translation";
-    let target = element.querySelector(`:scope > ${selector}`);
+  function getReplyText(container) {
+    return getOriginalText(container.querySelector(MESSAGE_SELECTORS) || container);
+  }
+
+  function getOrCreateReplyTranslation(container) {
+    let target = container.querySelector(":scope > .lingocord-reply-translation");
     if (!target) {
       target = document.createElement("span");
-      target.className = selector.slice(1);
-      if (!nav) target.dataset.style = state.settings.backgroundStyle;
-      element.appendChild(target);
+      target.className = "lingocord-reply-translation";
+      container.appendChild(target);
     }
+    container.classList.add("lingocord-has-reply-translation");
+    return target;
+  }
+
+  function getOrCreateTranslation(element, nav) {
+    if (nav) {
+      let target = element.querySelector(":scope > .lingocord-nav-translation");
+      if (!target) {
+        target = document.createElement("span");
+        target.className = "lingocord-nav-translation";
+        element.appendChild(target);
+      }
+      return target;
+    }
+
+    const ownerId = element.dataset.lingocordId || assignId(element);
+    let target = element.parentElement?.querySelector(`:scope > .lingocord-translation[data-lingocord-owner="${ownerId}"]`);
+    if (!target) {
+      target = document.createElement("div");
+      target.className = "lingocord-translation";
+      target.dataset.lingocordOwner = ownerId;
+    }
+    target.dataset.style = state.settings.backgroundStyle;
+    if (target.previousElementSibling !== element) element.insertAdjacentElement("afterend", target);
     return target;
   }
 
@@ -141,10 +284,11 @@
   }
 
   function visibleLabel(element) { return [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join(" "); }
+  function getNavText(element) { return (element.getAttribute("aria-label") || visibleLabel(element)).trim(); }
   function assignId(element) { const id = `lc-${Math.random().toString(36).slice(2)}`; element.dataset.lingocordId = id; return id; }
   function isLikelyCode(text) { return text.startsWith("http") || (text.includes("{") && text.includes("}")) || text.includes("discord.gg/"); }
   function engineLabel(engine) { return ({ google: "Google", mymemory: "MyMemory", libre: "LibreTranslate", deepl: "DeepL" })[engine] || engine; }
-  function makeSignature(text) { return [state.settings.engine, state.settings.sourceLanguage, state.settings.targetLanguage, text].join("|"); }
+  function makeSignature(text) { return [state.settings.engine, state.settings.sourceLanguage, state.settings.targetLanguage, state.settings.forumTitleOnly, text].join("|"); }
   function escapeHtml(value) { return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]); }
   function send(message) { return chrome.runtime.sendMessage(message); }
 })();

@@ -1,6 +1,7 @@
 const DEFAULTS = {
   enabled: true,
   translateNav: true,
+  forumTitleOnly: true,
   engine: "google",
   targetLanguage: "zh-CN",
   sourceLanguage: "auto",

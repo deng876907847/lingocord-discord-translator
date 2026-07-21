@@ -8,6 +8,9 @@ let fetchHandler = async () => { throw new Error("fetch mock missing"); };
 const context = vm.createContext({
   URL,
   URLSearchParams,
+  AbortController,
+  setTimeout,
+  clearTimeout,
   fetch: (...args) => fetchHandler(...args),
   chrome: {
     runtime: { onInstalled: { addListener() {} }, onMessage: { addListener() {} } },

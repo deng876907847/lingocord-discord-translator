@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LingoCord · Discord 实时翻译",
-  "version": "0.1.0",
+  "version": "0.1.6",
   "description": "在 Discord 中实时显示原文与译文，支持导航栏翻译、字体和背景样式自定义。",
   "permissions": ["storage"],
   "host_permissions": [

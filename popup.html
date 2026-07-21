@@ -87,6 +87,10 @@
         <div><strong>翻译导航栏</strong><small>频道、私信与功能标签</small></div>
         <label class="small-switch"><input id="translateNav" type="checkbox"><span class="switch-ui"></span></label>
       </div>
+      <div class="toggle-row">
+        <div><strong>帖子只译标题</strong><small>论坛列表不翻译正文摘要</small></div>
+        <label class="small-switch"><input id="forumTitleOnly" type="checkbox"><span class="switch-ui"></span></label>
+      </div>
       <fieldset class="segmented">
         <legend>对照方式</legend>
         <label><input type="radio" name="displayMode" value="stacked"><span>上下对照</span></label>
@@ -137,7 +141,7 @@
 
     <footer>
       <button id="resetButton" type="button">恢复默认</button>
-      <span>v0.1.0</span>
+      <span>v0.1.6</span>
     </footer>
   </main>
   <script src="popup.js"></script>

@@ -1,6 +1,7 @@
 const DEFAULTS = {
   enabled: true,
   translateNav: true,
+  forumTitleOnly: true,
   engine: "google",
   targetLanguage: "zh-CN",
   sourceLanguage: "auto",
@@ -89,7 +90,7 @@ async function translateGoogle(text, settings) {
   const source = settings.sourceLanguage === "auto" ? "auto" : settings.sourceLanguage;
   const url = new URL("https://translate.googleapis.com/translate_a/single");
   url.search = new URLSearchParams({ client: "gtx", sl: source, tl: settings.targetLanguage, dt: "t", q: text });
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url);
   if (!response.ok) throw new Error(`Google ${response.status}`);
   const payload = await response.json();
   return (payload?.[0] || []).map((part) => part?.[0] || "").join("").trim();
@@ -101,14 +102,14 @@ async function translateMyMemory(text, settings) {
   url.searchParams.set("q", text);
   url.searchParams.set("langpair", langpair);
   if (settings.myMemoryEmail) url.searchParams.set("de", settings.myMemoryEmail);
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url);
   if (!response.ok) throw new Error(`MyMemory ${response.status}`);
   const payload = await response.json();
   return String(payload?.responseData?.translatedText || "").trim();
 }
 
 async function translateLibre(text, settings) {
-  const response = await fetch(settings.libreEndpoint || "https://libretranslate.com/translate", {
+  const response = await fetchWithTimeout(settings.libreEndpoint || "https://libretranslate.com/translate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ q: text, source: settings.sourceLanguage === "auto" ? "auto" : libreLanguage(settings.sourceLanguage), target: libreLanguage(settings.targetLanguage), format: "text", api_key: settings.libreKey || undefined })
@@ -120,7 +121,7 @@ async function translateLibre(text, settings) {
 
 async function translateDeepL(text, settings) {
   if (!settings.deeplKey) throw new Error("DeepL API key is missing");
-  const response = await fetch(settings.deeplEndpoint || "https://api-free.deepl.com/v2/translate", {
+  const response = await fetchWithTimeout(settings.deeplEndpoint || "https://api-free.deepl.com/v2/translate", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `DeepL-Auth-Key ${settings.deeplKey}` },
     body: new URLSearchParams({ text, target_lang: deepLLanguage(settings.targetLanguage, true), ...(settings.sourceLanguage !== "auto" ? { source_lang: deepLLanguage(settings.sourceLanguage, false) } : {}) })
@@ -141,4 +142,14 @@ function libreLanguage(language) {
   const normalized = String(language).toLowerCase();
   if (normalized === "zh-cn" || normalized === "zh-tw") return "zh";
   return normalized.split("-")[0];
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
