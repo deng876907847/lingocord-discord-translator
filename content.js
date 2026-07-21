@@ -1,0 +1,150 @@
+(function () {
+  "use strict";
+
+  const state = {
+    settings: null,
+    seen: new WeakMap(),
+    pending: new Map(),
+    timer: 0,
+    booted: false
+  };
+
+  const MESSAGE_SELECTORS = [
+    '[id^="message-content-"]',
+    '[class*="messageContent"]',
+    '[data-list-item-id^="chat-messages"] [class*="markup"]'
+  ].join(",");
+
+  const NAV_SELECTORS = [
+    '[data-list-item-id^="channels___"]',
+    '[data-list-item-id^="guildsnav___"]',
+    'nav a[aria-label]',
+    '[role="treeitem"][aria-label]'
+  ].join(",");
+
+  init();
+
+  async function init() {
+    state.settings = await send({ type: "GET_SETTINGS" });
+    applySettings();
+    const observer = new MutationObserver(scheduleScan);
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["aria-label", "class"] });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "sync") return;
+      for (const [key, change] of Object.entries(changes)) state.settings[key] = change.newValue;
+      applySettings();
+      scan();
+    });
+    scan();
+  }
+
+  function scheduleScan() {
+    clearTimeout(state.timer);
+    state.timer = setTimeout(scan, 180);
+  }
+
+  function scan() {
+    if (!state.settings?.enabled) return;
+    document.querySelectorAll(MESSAGE_SELECTORS).forEach(queueMessage);
+    if (state.settings.translateNav) document.querySelectorAll(NAV_SELECTORS).forEach(queueNav);
+    flushQueue();
+  }
+
+  function queueMessage(element) {
+    if (!(element instanceof HTMLElement) || element.closest(".lingocord-translation")) return;
+    const text = getOriginalText(element);
+    if (!text || text.length < 2 || isLikelyCode(text)) return;
+    let record = state.seen.get(element);
+    if (!record || record.text !== text || record.target !== state.settings.targetLanguage || record.engine !== state.settings.engine) {
+      record = { text, target: state.settings.targetLanguage, engine: state.settings.engine, translation: null };
+      state.seen.set(element, record);
+      const translation = getOrCreateTranslation(element, false);
+      translation.dataset.text = text;
+      translation.classList.add("is-loading");
+      translation.innerHTML = '<span class="lingocord-label">译文</span>翻译中…';
+      const signature = makeSignature(text);
+      state.pending.set(`${element.dataset.lingocordId || assignId(element)}:message`, { id: element.dataset.lingocordId, text, element, kind: "message", signature });
+    }
+  }
+
+  function queueNav(element) {
+    if (!(element instanceof HTMLElement) || element.closest(".lingocord-nav-translation")) return;
+    const text = (element.getAttribute("aria-label") || visibleLabel(element)).trim();
+    if (!text || text.length < 2 || text.length > 80 || isLikelyCode(text) || /^(#|@|\d)/.test(text)) return;
+    let record = state.seen.get(element);
+    if (!record || record.navText !== text || record.target !== state.settings.targetLanguage || record.engine !== state.settings.engine) {
+      record = { navText: text, target: state.settings.targetLanguage, engine: state.settings.engine };
+      state.seen.set(element, record);
+      const translation = getOrCreateTranslation(element, true);
+      translation.textContent = "翻译中…";
+      translation.classList.add("is-loading");
+      const signature = makeSignature(text);
+      state.pending.set(`${element.dataset.lingocordId || assignId(element)}:nav`, { id: element.dataset.lingocordId, text, element, kind: "nav", signature });
+    }
+  }
+
+  function flushQueue() {
+    if (!state.pending.size) return;
+    const items = [...state.pending.values()];
+    state.pending.clear();
+    const payloadItems = items.map(({ id, text }) => ({ id, text }));
+    send({ type: "TRANSLATE_BATCH", items: payloadItems, settings: state.settings }).then(({ results = {} } = {}) => {
+      items.forEach((item) => {
+        const result = String(results[item.id] || "").trim();
+        if (!item.element.isConnected || item.signature !== makeSignature(item.text) || getOriginalText(item.element) !== item.text) return;
+        const target = getOrCreateTranslation(item.element, item.kind === "nav");
+        if (!result) {
+          target.classList.remove("is-loading");
+          target.classList.add("is-error");
+          target.textContent = item.kind === "nav" ? "翻译失败" : "翻译失败 · 请检查引擎设置";
+          return;
+        }
+        target.classList.remove("is-loading", "is-error");
+        if (item.kind === "nav") target.textContent = result;
+        else target.innerHTML = `<span class="lingocord-label">译文 · ${escapeHtml(engineLabel(state.settings.engine))}</span>${escapeHtml(result)}`;
+      });
+    }).catch(() => {
+      items.forEach((item) => getOrCreateTranslation(item.element, item.kind === "nav")?.classList.add("is-error"));
+    });
+  }
+
+  function getOriginalText(element) {
+    const clone = element.cloneNode(true);
+    clone.querySelectorAll(".lingocord-translation, [aria-hidden='true'], img, video, button").forEach((node) => node.remove());
+    return (clone.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function getOrCreateTranslation(element, nav) {
+    const selector = nav ? ".lingocord-nav-translation" : ".lingocord-translation";
+    let target = element.querySelector(`:scope > ${selector}`);
+    if (!target) {
+      target = document.createElement("span");
+      target.className = selector.slice(1);
+      if (!nav) target.dataset.style = state.settings.backgroundStyle;
+      element.appendChild(target);
+    }
+    return target;
+  }
+
+  function applySettings() {
+    const root = document.documentElement;
+    const fonts = { system: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif', sans: 'Inter, "Helvetica Neue", Arial, sans-serif', serif: 'Georgia, "Times New Roman", serif', mono: 'ui-monospace, SFMono-Regular, Menlo, monospace' };
+    root.style.setProperty("--lingocord-font", fonts[state.settings?.fontFamily] || fonts.system);
+    root.style.setProperty("--lingocord-size", `${Number(state.settings?.fontSize || 14)}px`);
+    root.style.setProperty("--lingocord-line", String(state.settings?.lineHeight || 1.5));
+    root.style.setProperty("--lingocord-color", state.settings?.translationColor || "#d6e4ff");
+    root.style.setProperty("--lingocord-bg", state.settings?.translationBackground || "#1f2a3d");
+    root.classList.toggle("lingocord-disabled", !state.settings?.enabled);
+    root.classList.toggle("lingocord-nav-off", !state.settings?.translateNav);
+    document.body?.classList.toggle("lingocord-compact", state.settings?.displayMode === "compact");
+    document.querySelectorAll(".lingocord-translation").forEach((node) => { node.dataset.style = state.settings?.backgroundStyle || "soft"; });
+  }
+
+  function visibleLabel(element) { return [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join(" "); }
+  function assignId(element) { const id = `lc-${Math.random().toString(36).slice(2)}`; element.dataset.lingocordId = id; return id; }
+  function isLikelyCode(text) { return text.startsWith("http") || (text.includes("{") && text.includes("}")) || text.includes("discord.gg/"); }
+  function engineLabel(engine) { return ({ google: "Google", mymemory: "MyMemory", libre: "LibreTranslate", deepl: "DeepL" })[engine] || engine; }
+  function makeSignature(text) { return [state.settings.engine, state.settings.sourceLanguage, state.settings.targetLanguage, text].join("|"); }
+  function escapeHtml(value) { return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]); }
+  function send(message) { return chrome.runtime.sendMessage(message); }
+})();
