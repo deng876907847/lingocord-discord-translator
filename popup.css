@@ -11,6 +11,9 @@ body { overflow-x: hidden; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(85,201,155,.12); }
 #saveState { margin-left: auto; color: #727d8c; transition: color .18s; }
 #saveState.saving { color: var(--amber); }
+.status-refresh { display: grid; place-items: center; width: 24px; height: 24px; margin-left: 3px; padding: 0; border: 1px solid #343942; border-radius: 5px; color: #bdebd9; font-size: 16px; line-height: 1; }
+.status-refresh:hover { border-color: #4e7667; background: #202a26; }
+.status-refresh:disabled { color: #687281; cursor: wait; }
 .setting-section { padding: 16px 18px 18px; border-bottom: 1px solid var(--line); }
 .section-title { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 13px; }
 .section-title h2 { margin: 0; font-size: 13px; font-weight: 700; }

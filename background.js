@@ -25,6 +25,11 @@ chrome.runtime.onInstalled.addListener(async () => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "CLEAR_TRANSLATION_CACHE") {
+    cache.clear();
+    sendResponse({ ok: true });
+    return false;
+  }
   if (message?.type === "TRANSLATE_BATCH") {
     translateBatch(message.items || [], message.settings || {}).then(sendResponse).catch((error) => {
       sendResponse({ error: error?.message || "translation_failed" });
@@ -82,7 +87,12 @@ async function translateText(text, settings) {
     case "libre": return translateLibre(text, settings);
     case "deepl": return translateDeepL(text, settings);
     case "google":
-    default: return translateGoogle(text, settings);
+    default:
+      try {
+        return await translateGoogle(text, settings);
+      } catch (error) {
+        return translateMyMemory(text, settings);
+      }
   }
 }
 

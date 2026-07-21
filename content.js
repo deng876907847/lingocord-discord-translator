@@ -5,7 +5,8 @@
     settings: null,
     seen: new WeakMap(),
     pending: new Map(),
-    flushing: false,
+    flushingGeneration: null,
+    generation: 0,
     timer: 0,
     booted: false
   };
@@ -54,6 +55,25 @@
       applySettings();
       scan();
     });
+    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (message?.type !== "REFRESH_TRANSLATIONS") return false;
+      refreshTranslations().then(() => sendResponse({ ok: true })).catch((error) => {
+        sendResponse({ ok: false, error: error?.message || "refresh_failed" });
+      });
+      return true;
+    });
+    scan();
+  }
+
+  async function refreshTranslations() {
+    state.generation += 1;
+    clearTimeout(state.timer);
+    state.pending.clear();
+    state.flushingGeneration = null;
+    state.seen = new WeakMap();
+    document.querySelectorAll(".lingocord-translation, .lingocord-nav-translation, .lingocord-reply-translation").forEach((node) => node.remove());
+    document.querySelectorAll(".lingocord-has-reply-translation").forEach((node) => node.classList.remove("lingocord-has-reply-translation"));
+    await send({ type: "CLEAR_TRANSLATION_CACHE" });
     scan();
   }
 
@@ -173,14 +193,16 @@
   }
 
   function flushQueue() {
-    if (state.flushing || !state.pending.size) return;
-    state.flushing = true;
+    if (state.flushingGeneration === state.generation || !state.pending.size) return;
+    state.flushingGeneration = state.generation;
     const entries = [...state.pending.entries()].slice(0, 4);
     entries.forEach(([key]) => state.pending.delete(key));
     const items = entries.map(([, item]) => item);
+    const generation = state.generation;
     const payloadItems = items.map(({ id, text }) => ({ id, text }));
-    send({ type: "TRANSLATE_BATCH", items: payloadItems, settings: state.settings }).then(({ results = {} } = {}) => {
+    sendWithTimeout({ type: "TRANSLATE_BATCH", items: payloadItems, settings: state.settings }).then(({ results = {} } = {}) => {
       items.forEach((item) => {
+        if (generation !== state.generation) return;
         const result = String(results[item.id] || "").trim();
         const currentText = item.kind === "nav"
           ? getNavText(item.element)
@@ -210,6 +232,7 @@
         }
       });
     }).catch(() => {
+      if (generation !== state.generation) return;
       items.forEach((item) => {
         if (!item.element.isConnected) return;
         const target = item.kind === "reply" ? getOrCreateReplyTranslation(item.element) : getOrCreateTranslation(item.element, item.kind === "nav");
@@ -220,7 +243,7 @@
         else target.textContent = "翻译请求超时，请稍后重试";
       });
     }).finally(() => {
-      state.flushing = false;
+      if (state.flushingGeneration === generation) state.flushingGeneration = null;
       if (state.pending.size) setTimeout(flushQueue, 200);
     });
   }
@@ -291,4 +314,10 @@
   function makeSignature(text) { return [state.settings.engine, state.settings.sourceLanguage, state.settings.targetLanguage, state.settings.forumTitleOnly, text].join("|"); }
   function escapeHtml(value) { return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]); }
   function send(message) { return chrome.runtime.sendMessage(message); }
+  function sendWithTimeout(message, timeoutMs = 12000) {
+    return Promise.race([
+      send(message),
+      new Promise((resolve, reject) => setTimeout(() => reject(new Error("runtime_timeout")), timeoutMs))
+    ]);
+  }
 })();

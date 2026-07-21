@@ -33,8 +33,34 @@ async function init() {
   settings = { ...DEFAULTS, ...(await storage.get(DEFAULTS)), ...(await secretStorage.get({ libreKey: "", deeplKey: "" })) };
   fillForm();
   document.querySelectorAll("input, select").forEach((control) => control.addEventListener("input", handleInput));
+  document.getElementById("refreshButton").addEventListener("click", refreshCurrentPage);
   document.getElementById("resetButton").addEventListener("click", resetSettings);
   render();
+}
+
+async function refreshCurrentPage() {
+  const button = document.getElementById("refreshButton");
+  const status = document.getElementById("saveState");
+  button.disabled = true;
+  status.textContent = "刷新中";
+  status.classList.add("saving");
+  try {
+    if (!globalThis.chrome?.tabs) throw new Error("tabs_unavailable");
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) throw new Error("discord_tab_missing");
+    const response = await Promise.race([
+      chrome.tabs.sendMessage(tab.id, { type: "REFRESH_TRANSLATIONS" }),
+      new Promise((resolve, reject) => setTimeout(() => reject(new Error("refresh_timeout")), 5000))
+    ]);
+    if (!response?.ok) throw new Error(response?.error || "refresh_failed");
+    status.textContent = "已重新翻译";
+  } catch (error) {
+    status.textContent = "请打开 Discord";
+  } finally {
+    status.classList.remove("saving");
+    button.disabled = false;
+    setTimeout(() => { status.textContent = "已保存"; }, 1800);
+  }
 }
 
 function fillForm() {
