@@ -48,6 +48,8 @@
 .lingocord-translation[data-style="highlight"] { background: rgba(49, 91, 143, .32); border-left-color: #f6c76a; }
 .lingocord-translation[data-kind="post-title"] { margin-top: 4px; padding: 5px 8px; font-size: calc(var(--lingocord-size) - 1px); }
 .lingocord-translation.is-loading { color: #9facbf; font-style: italic; }
+.lingocord-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+pre.lingocord-code { display: block; margin: 6px 0; padding: 8px; max-width: 100%; overflow-x: auto; white-space: pre; overflow-wrap: normal; word-break: normal; background: rgba(0, 0, 0, .18); border-radius: 4px; }
 .lingocord-translation.is-error { color: #e8a6a6; }
 .lingocord-translation .lingocord-label { display: block; margin-bottom: 2px; color: #7fa7d9; font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .lingocord-nav-translation { display: block; margin-top: 1px; color: #9eb9e8; font-family: var(--lingocord-font); font-size: calc(var(--lingocord-size) - 2px); font-weight: 500; line-height: 1.2; opacity: .86; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

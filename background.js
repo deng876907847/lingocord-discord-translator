@@ -107,6 +107,43 @@ async function translateGoogle(text, settings) {
 }
 
 async function translateMyMemory(text, settings) {
+  const translations = [];
+  for (const chunk of splitMyMemoryText(text)) {
+    const [, leading, query, trailing] = chunk.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    if (!query) {
+      translations.push(chunk);
+      continue;
+    }
+    const translated = await translateMyMemoryChunk(query, settings);
+    translations.push(leading + translated + trailing);
+  }
+  return translations.join("");
+}
+
+function splitMyMemoryText(text) {
+  const encoder = new TextEncoder();
+  const chunks = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = start;
+    let bytes = 0;
+    for (const character of text.slice(start)) {
+      const size = encoder.encode(character).length;
+      if (bytes + size > 500) break;
+      bytes += size;
+      end += character.length;
+    }
+    if (end < text.length) {
+      const boundary = text.slice(start, end).match(/^[\s\S]*\s/);
+      if (boundary) end = start + boundary[0].length;
+    }
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
+}
+
+async function translateMyMemoryChunk(text, settings) {
   const langpair = `${settings.sourceLanguage === "auto" ? "autodetect" : settings.sourceLanguage}|${settings.targetLanguage}`;
   const url = new URL("https://api.mymemory.translated.net/get");
   url.searchParams.set("q", text);
@@ -115,7 +152,12 @@ async function translateMyMemory(text, settings) {
   const response = await fetchWithTimeout(url);
   if (!response.ok) throw new Error(`MyMemory ${response.status}`);
   const payload = await response.json();
-  return String(payload?.responseData?.translatedText || "").trim();
+  if (Number(payload?.responseStatus) !== 200 || payload?.quotaFinished === true) {
+    throw new Error(`MyMemory ${payload?.responseDetails || payload?.responseStatus || "invalid response"}`);
+  }
+  const translated = payload?.responseData?.translatedText;
+  if (typeof translated !== "string" || !translated.trim()) throw new Error("MyMemory empty translation");
+  return translated.trim();
 }
 
 async function translateLibre(text, settings) {

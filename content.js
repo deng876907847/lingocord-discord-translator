@@ -95,7 +95,7 @@
     if (!(element instanceof HTMLElement) || element.closest(".lingocord-translation")) return;
     if (isPostTitle(element)) return;
     if (isReplyPreview(element)) {
-      removeTranslationFor(element);
+      removeTranslationFor(element, false);
       return;
     }
     if (state.settings.forumTitleOnly && isForumCardContent(element)) {
@@ -103,7 +103,10 @@
       return;
     }
     const text = getOriginalText(element);
-    if (!text || text.length < 2 || isLikelyCode(text)) return;
+    if (!text || text.length < 2 || isLikelyCode(getTranslatableText(element))) {
+      removeTranslationFor(element);
+      return;
+    }
     let record = state.seen.get(element);
     if (!record || record.text !== text || record.target !== state.settings.targetLanguage || record.engine !== state.settings.engine) {
       record = { text, target: state.settings.targetLanguage, engine: state.settings.engine, translation: null };
@@ -120,9 +123,10 @@
 
   function queueReplyPreview(container) {
     if (!(container instanceof HTMLElement)) return;
+    if (container.parentElement?.closest(REPLY_PREVIEW_SELECTORS)) return;
     const textElement = container.querySelector(MESSAGE_SELECTORS) || container;
     const text = getOriginalText(textElement);
-    if (!text || text.length < 2 || text.length > 500 || isLikelyCode(text)) return;
+    if (!text || text.length < 2 || text.length > 500 || isLikelyCode(getTranslatableText(textElement))) return;
     let record = state.seen.get(container);
     if (!record || record.replyText !== text || record.target !== state.settings.targetLanguage || record.engine !== state.settings.engine) {
       record = { replyText: text, target: state.settings.targetLanguage, engine: state.settings.engine };
@@ -157,7 +161,7 @@
     if (!(element instanceof HTMLElement) || element.closest(".lingocord-translation")) return;
     if (element.querySelector(POST_TITLE_SELECTORS)) return;
     const text = getOriginalText(element);
-    if (!text || text.length < 2 || text.length > 240 || isLikelyCode(text)) return;
+    if (!text || text.length < 2 || text.length > 240 || isLikelyCode(getTranslatableText(element))) return;
     let record = state.seen.get(element);
     if (!record || record.text !== text || record.target !== state.settings.targetLanguage || record.engine !== state.settings.engine) {
       record = { text, target: state.settings.targetLanguage, engine: state.settings.engine };
@@ -185,11 +189,11 @@
     return element.matches(POST_TITLE_SELECTORS) || Boolean(element.closest(POST_TITLE_SELECTORS));
   }
 
-  function removeTranslationFor(element) {
+  function removeTranslationFor(element, clearSeen = true) {
     const ownerId = element.dataset.lingocordId;
     if (!ownerId) return;
     element.parentElement?.querySelector(`:scope > .lingocord-translation[data-lingocord-owner="${ownerId}"]`)?.remove();
-    state.seen.delete(element);
+    if (clearSeen) state.seen.delete(element);
   }
 
   function flushQueue() {
@@ -199,11 +203,27 @@
     entries.forEach(([key]) => state.pending.delete(key));
     const items = entries.map(([, item]) => item);
     const generation = state.generation;
-    const payloadItems = items.map(({ id, text }) => ({ id, text }));
+    const partsByItem = items.map((item) => item.kind === "nav"
+      ? [{ text: item.text, code: false }]
+      : getTranslationParts(item.kind === "reply" ? item.element.querySelector(MESSAGE_SELECTORS) || item.element : item.element));
+    const payloadItems = items.flatMap((item, index) => partsByItem[index].flatMap((part, partIndex) =>
+      !part.code && part.text.trim() ? [{ id: `${item.id}:${partIndex}`, text: part.text.trim() }] : []));
     sendWithTimeout({ type: "TRANSLATE_BATCH", items: payloadItems, settings: state.settings }).then(({ results = {} } = {}) => {
-      items.forEach((item) => {
+      items.forEach((item, index) => {
         if (generation !== state.generation) return;
-        const result = String(results[item.id] || "").trim();
+        const parts = partsByItem[index];
+        const failed = parts.some((part, partIndex) => !part.code && part.text.trim() && !String(results[`${item.id}:${partIndex}`] || "").trim());
+        const translatedParts = failed ? [] : parts.map((part, partIndex) => {
+          if (part.code || !part.text.trim()) return part;
+          const [, leading, , trailing] = part.text.match(/^(\s*)([\s\S]*?)(\s*)$/);
+          return { ...part, text: leading + String(results[`${item.id}:${partIndex}`]).trim() + trailing };
+        });
+        const result = translatedParts.map((part) => part.text).join("");
+        const translatedHtml = translatedParts.map((part) => {
+          const escaped = escapeHtml(part.text);
+          if (!part.code) return escaped;
+          return part.block ? `<pre class="lingocord-code"><code>${escaped}</code></pre>` : `<code class="lingocord-code">${escaped}</code>`;
+        }).join("");
         const currentText = item.kind === "nav"
           ? getNavText(item.element)
           : item.kind === "reply"
@@ -225,10 +245,10 @@
         }
         target.classList.remove("is-loading", "is-error");
         if (item.kind === "nav") target.textContent = result;
-        else if (item.kind === "reply") target.textContent = `引用译文：${result}`;
+        else if (item.kind === "reply") target.innerHTML = `引用译文：${translatedHtml}`;
         else {
           const label = item.kind === "post-title" ? "标题译文" : "译文";
-          target.innerHTML = `<span class="lingocord-label">${label} · ${escapeHtml(engineLabel(state.settings.engine))}</span>${escapeHtml(result)}`;
+          target.innerHTML = `<span class="lingocord-label">${label} · ${escapeHtml(engineLabel(state.settings.engine))}</span>${translatedHtml}`;
         }
       });
     }).catch(() => {
@@ -249,9 +269,43 @@
   }
 
   function getOriginalText(element) {
-    const clone = element.cloneNode(true);
-    clone.querySelectorAll(".lingocord-translation, .lingocord-nav-translation, .lingocord-reply-translation, [aria-hidden='true'], img, video, button").forEach((node) => node.remove());
-    return (clone.textContent || "").replace(/\s+/g, " ").trim();
+    const parts = getTranslationParts(element);
+    if (!parts.some((part) => !part.code && part.text.trim())) return "";
+    return parts.map((part) => part.text).join("").trim();
+  }
+
+  function getTranslatableText(element) {
+    return getTranslationParts(element).filter((part) => !part.code).map((part) => part.text).join(" ").trim();
+  }
+
+  function getTranslationParts(element) {
+    if (element.closest("pre, code")) return [];
+    const parts = [];
+    function appendText(text) {
+      const previous = parts[parts.length - 1];
+      if (previous && !previous.code) previous.text += text;
+      else parts.push({ text, code: false });
+    }
+    function visit(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        appendText(node.textContent || "");
+        return;
+      }
+      if (!(node instanceof HTMLElement)) return;
+      if (node.matches(".lingocord-translation, .lingocord-nav-translation, .lingocord-reply-translation, [aria-hidden='true'], [role='tooltip'], [class*='edited'], [class*='timestamp'], time, img, video, button")) return;
+      if (node.matches("br")) {
+        appendText(" ");
+        return;
+      }
+      if (node.matches("pre, code")) {
+        parts.push({ text: node.textContent || "", code: true, block: node.matches("pre") });
+        return;
+      }
+      node.childNodes.forEach(visit);
+    }
+    visit(element);
+    parts.forEach((part) => { if (!part.code) part.text = part.text.replace(/\s+/g, " "); });
+    return parts;
   }
 
   function getReplyText(container) {

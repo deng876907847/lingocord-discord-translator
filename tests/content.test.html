@@ -1,0 +1,137 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>LingoCord content regression tests</title>
+<div id="mixed"><div id="message-content-mixed">Use <code>IXxxRepository</code> under <code>/Features/Users/Xxx</code> here.</div></div>
+<div id="block"><div id="message-content-block"><pre><code>const secretCode = 1;</code></pre></div></div>
+<div id="inline"><div id="message-content-inline"><code>IXxxRepository</code></div></div>
+<div id="around"><div id="message-content-around">Before<pre><code>doNotTranslate();</code></pre>After</div></div>
+<div id="multiline"><div id="message-content-multiline">Example:<pre><code>function demo() {
+  return "&lt;tag&gt; &amp; 😀";
+}</code></pre>Continue reading.</div></div>
+<div id="nested" class="repliedMessage"><span id="message-content-nested" class="messageReference">Nested reference text.</span></div>
+<div id="root-reply"><div id="message-content-root-reply" class="repliedMessage">Root reference text.</div></div>
+<div id="braces"><div id="message-content-braces">Keep <code>{ value: "&lt;script&gt; &amp; 😀" }</code> unchanged.</div></div>
+<div id="reply" class="repliedMessage"><span id="message-content-reply">See <code>ReplyCode</code> now.</span></div>
+<div id="title"><h3 class="postTitleText">Open <code>TitleCode</code> please.</h3></div>
+<div id="failure"><div id="message-content-failure">Fail this <code>FailureCode</code> safely.</div></div>
+<div id="edited"><div id="message-content-edited">And don't be using the company network or doing it on company time.<span class="edited_test"> (已编辑)<span role="tooltip">2025年1月4日星期六 09:00</span></span><time>2025-01-04</time><span class="timestamp_test">09:00</span></div></div>
+<pre id="test-results">Running...</pre>
+<script>
+  const requests = [];
+  const backgroundListeners = [];
+  const networkRequests = [];
+  const settings = { enabled: true, translateNav: false, forumTitleOnly: false, engine: "google", sourceLanguage: "en", targetLanguage: "zh-CN" };
+  const originalMarkup = document.querySelector("#message-content-mixed").innerHTML;
+  window.chrome = {
+    runtime: {
+      onInstalled: { addListener() {} },
+      onMessage: { addListener(listener) { backgroundListeners.push(listener); } },
+      async sendMessage(message) {
+        if (message.type === "TRANSLATE_BATCH") requests.push(...structuredClone(message.items));
+        return new Promise((resolve) => backgroundListeners[0](structuredClone(message), {}, (response) => resolve(structuredClone(response))));
+      }
+    },
+    storage: {
+      onChanged: { addListener() {} },
+      sync: { async get(defaults) { return { ...defaults, ...settings }; }, async set() {} },
+      local: { async get(defaults) { return defaults; } }
+    }
+  };
+  window.fetch = async (url) => {
+    const text = url.searchParams.get("q");
+    networkRequests.push(text);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (text === "Fail this") return { ok: false, status: 503 };
+    const translated = text === "And don't be using the company network or doing it on company time." ? "并且不要使用公司网络或在公司时间这样做。" : `译:${text}`;
+    return { ok: true, async json() { return [[[translated, text]]]; } };
+  };
+</script>
+<script src="../background.js"></script>
+<script src="../content.js"></script>
+<script>
+  (async () => {
+    const results = [];
+    function assert(condition, message) { if (!condition) throw new Error(message); }
+    function test(name, run) {
+      try { run(); results.push({ name, passed: true }); }
+      catch (error) { results.push({ name, passed: false, error: error.message }); }
+    }
+    const waitFor = async (predicate) => {
+      const deadline = Date.now() + 5000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error("Timed out waiting for translation");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    };
+    const translation = (id) => document.querySelector(`#${id} > .lingocord-translation`);
+    try {
+      await waitFor(() => translation("failure")?.classList.contains("is-error") && document.querySelector("#title > .lingocord-translation:not(.is-loading)") && document.querySelector("#root-reply > .repliedMessage > .lingocord-reply-translation:not(.is-loading)"));
+      test("Inline code stays unchanged while surrounding prose is translated", () => {
+        assert(translation("mixed").textContent.endsWith("译:Use IXxxRepository 译:under /Features/Users/Xxx 译:here."), translation("mixed").textContent);
+        assert(document.querySelector("#message-content-mixed").innerHTML === originalMarkup, "Original DOM was changed");
+      });
+      test("Code-only messages and nested code blocks create no translation", () => {
+        assert(!translation("inline") && !translation("block"), "Code-only message was translated");
+      });
+      test("Block code remains unchanged between translated paragraphs", () => {
+        assert(translation("around").querySelector("pre code")?.textContent === "doNotTranslate();", "Code block was omitted or changed");
+        assert(translation("around").textContent.endsWith("译:BeforedoNotTranslate();译:After"), translation("around").textContent);
+      });
+      test("Multiline code preserves indentation Unicode and markup as text", () => {
+        const original = document.querySelector("#message-content-multiline pre code");
+        assert(translation("multiline").querySelector("pre code")?.textContent === original.textContent, "Code formatting changed");
+        assert(!translation("multiline").querySelector("tag"), "Code was interpreted as markup");
+      });
+      test("Code containing braces markup and Unicode is preserved safely", () => {
+        assert(translation("braces").textContent.endsWith('译:Keep { value: "<script> & 😀" } 译:unchanged.'), translation("braces").textContent);
+        assert(!translation("braces").querySelector("script"), "Code was interpreted as HTML");
+      });
+      test("Reply previews and post titles preserve inline code", () => {
+        assert(document.querySelector("#reply > .lingocord-reply-translation").textContent === "引用译文：译:See ReplyCode 译:now.", "Reply translation mismatch");
+        assert(translation("title").textContent.endsWith("译:Open TitleCode 译:please."), "Title translation mismatch");
+      });
+      test("Translation requests contain prose only and use unique fragment IDs", () => {
+        const sent = requests.map((item) => item.text).join("\n");
+        for (const code of ["IXxxRepository", "/Features/Users/Xxx", "secretCode", "doNotTranslate", "function demo", "<script>", "ReplyCode", "TitleCode", "FailureCode"]) {
+          assert(!sent.includes(code), `Code leaked to translation service: ${code}`);
+        }
+        assert(new Set(requests.map((item) => item.id)).size === requests.length, "Duplicate fragment IDs");
+        assert(requests.some((item) => item.text === "Use"), "No prose requests captured");
+      });
+      test("A failed prose fragment shows an error instead of partial translation", () => {
+        assert(translation("failure").textContent === "翻译失败 · 请检查引擎设置", translation("failure").textContent);
+      });
+      test("Edited markers timestamps and tooltips are excluded from translation requests", () => {
+        const sent = requests.map((item) => item.text).join("\n");
+        assert(!/已编辑|2025|09:00/.test(sent), "Edit metadata leaked into translation requests");
+        assert(translation("edited").textContent.endsWith("并且不要使用公司网络或在公司时间这样做。"), translation("edited").textContent);
+        assert(document.querySelector("#message-content-edited .edited_test").textContent.includes("已编辑"), "Original edit marker was removed");
+      });
+      const requestCountBeforeTimestampChange = requests.length;
+      document.querySelector("#message-content-edited time").textContent = "2026-12-08";
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      test("Timestamp-only updates do not request a new translation", () => {
+        assert(requests.length === requestCountBeforeTimestampChange, "Timestamp change retriggered translation");
+      });
+      const settledRequestCount = requests.length;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      test("Nested reply previews settle without duplicate translations or repeated requests", () => {
+        assert(document.querySelectorAll("#nested .lingocord-reply-translation").length === 1, "Duplicate nested reply translations");
+        assert(document.querySelectorAll(".is-loading").length === 0, "Translations are stuck loading");
+        assert(requests.length === settledRequestCount, "Reply scans repeatedly requeue translation");
+        assert(networkRequests.length > 0, "Background script did not make translation requests");
+      });
+      document.querySelector("#message-content-mixed").innerHTML = "<code>OnlyCodeNow</code>";
+      await waitFor(() => !translation("mixed"));
+      test("Editing prose into code-only content removes the old translation", () => {
+        assert(!translation("mixed"), "Stale translation remains");
+        assert(!requests.some((item) => item.text.includes("OnlyCodeNow")), "Edited code was sent for translation");
+      });
+    } catch (error) {
+      results.push({ name: "Content translation lifecycle", passed: false, error: error.message });
+    }
+    window.testResults = results;
+    document.querySelector("#test-results").textContent = JSON.stringify(results, null, 2);
+    document.documentElement.dataset.testStatus = results.every((result) => result.passed) ? "passed" : "failed";
+  })();
+</script>
